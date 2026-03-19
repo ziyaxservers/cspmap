@@ -75,10 +75,12 @@ def analyse(policy: str, do_resolve: bool) -> dict:
         for src in sources:
             if src in RISKY:
                 warnings.append(f"{name}: {src} - {RISKY[src]}")
-            if src == "*" or src.startswith("*") and src == "*":
+            if src == "*":
                 warnings.append(f"{name}: wildcard '*' allows any host")
             if src.startswith("http://"):
                 warnings.append(f"{name}: insecure http:// source {src}")
+            if src == "data:" and name in ("script-src", "default-src", "object-src"):
+                warnings.append(f"{name}: data: source can be abused to inject {name}")
             h = host_of(src)
             if h:
                 hosts.append(h)
@@ -95,6 +97,11 @@ def analyse(policy: str, do_resolve: bool) -> dict:
     }
     if "default-src" not in directives and "script-src" not in directives:
         warnings.append("no default-src or script-src directive")
+    for critical in ("object-src", "base-uri"):
+        if critical not in directives:
+            warnings.append(f"missing {critical} directive (recommended: {critical} 'none')")
+    if "frame-ancestors" not in directives:
+        warnings.append("no frame-ancestors directive (clickjacking protection)")
     if do_resolve:
         result["resolved"] = {h: resolve(h) for h in sorted(all_hosts)}
     return result
@@ -108,6 +115,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("-t", "--timeout", type=float, default=15.0)
     ap.add_argument("-k", "--insecure", action="store_true", help="skip TLS verification")
     ap.add_argument("-j", "--json", action="store_true", help="JSON output")
+    ap.add_argument("--fail-on-warn", action="store_true",
+                    help="exit 1 if any warnings are raised (for CI gating)")
     args = ap.parse_args(argv)
 
     if args.policy:
@@ -129,9 +138,10 @@ def main(argv: list[str] | None = None) -> int:
     result = analyse(policy, args.resolve)
     result["source"] = source
 
+    warned = bool(result["warnings"])
     if args.json:
         print(json.dumps(result, indent=2))
-        return 0
+        return 1 if (args.fail_on_warn and warned) else 0
 
     print(f"[*] CSP source: {source}")
     for name, hosts in result["directives"].items():
@@ -144,7 +154,7 @@ def main(argv: list[str] | None = None) -> int:
         print("\n[warnings]")
         for w in result["warnings"]:
             print(f"  - {w}")
-    return 0
+    return 1 if (args.fail_on_warn and warned) else 0
 
 
 if __name__ == "__main__":
